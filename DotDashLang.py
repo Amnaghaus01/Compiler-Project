@@ -348,6 +348,9 @@ class Parser:
             return self.print_stmt()
         if tok.kind == 'ID' and next_kind == 'ASSIGN':
             return self.reassignment()
+        if tok.kind == 'BLOCKEND':
+            raise Exception("Unexpected BLOCKEND found outside of any block")
+
         return ExpressionStatement(self.expr())
 
 
@@ -457,10 +460,11 @@ class Parser:
 class SemanticAnalyzer:
     def __init__(self):
         self.symbol_table = {}
+        self.in_function = False
 
     def analyze(self, node):
         fn = getattr(self, f'analyze_{type(node).__name__}', self.analyze_unknown)
-        fn(node)
+        return fn(node)
 
     def analyze_unknown(self, node):
         raise Exception(f"No semantic analysis for {type(node).__name__}")
@@ -472,69 +476,113 @@ class SemanticAnalyzer:
     def analyze_LetStatement(self, node):
         if node.name in self.symbol_table:
             raise Exception(f"Variable '{node.name}' already declared.")
-        self.symbol_table[node.name] = 'variable'
-        self.analyze(node.expr)
+        expr_type = self.analyze(node.expr)
+        self.symbol_table[node.name] = expr_type
+        return expr_type
 
     def analyze_IfStatement(self, node):
-        self.analyze(node.condition)
+        cond_type = self.analyze(node.condition)
+        if cond_type != "bool":
+            raise Exception("Condition in IF must be boolean.")
         for stmt in node.if_body:
             self.analyze(stmt)
         if node.else_body:
             for stmt in node.else_body:
                 self.analyze(stmt)
+        return None
 
     def analyze_WhileStatement(self, node):
-        self.analyze(node.condition)
+        cond_type = self.analyze(node.condition)
+        if cond_type != "bool":
+            raise Exception("Condition in WHILE must be boolean.")
         for stmt in node.body:
             self.analyze(stmt)
+        return None
+
     def analyze_FunctionDefinition(self, node):
         if node.name in self.symbol_table:
             raise Exception(f"Function '{node.name}' already declared.")
-        self.symbol_table[node.name] = 'function'
-        # Add arguments to a temporary scope
+ 
+        self.symbol_table[node.name] = {"kind": "function", "return": None}
+
         old_table = self.symbol_table.copy()
+        old_in_function = self.in_function
+        self.in_function = True
+
+        ret_type = None
         for arg in getattr(node, 'args', []):
-            self.symbol_table[arg] = 'variable'
+            self.symbol_table[arg] = 'number'
         for stmt in node.body:
-            self.analyze(stmt)
-        # Restore original symbol table
+            t = self.analyze(stmt)
+            if isinstance(stmt, ReturnStatement):
+                ret_type = t
+
+        self.symbol_table[node.name]["return"] = ret_type or "unknown"
+
         self.symbol_table = old_table
+        self.in_function = old_in_function
+        return "function"
 
 
     def analyze_ExpressionStatement(self, node):
-        self.analyze(node.expr)
+        return self.analyze(node.expr)
 
     def analyze_BinaryOperation(self, node):
-        self.analyze(node.left)
-        self.analyze(node.right)
+        left_type = self.analyze(node.left)
+        right_type = self.analyze(node.right)
+
+        if node.operator in ("PLUS", "MINUS", "MULT", "DIV"):
+            if left_type == "number" and right_type == "number":
+                return "number"
+            elif node.operator == "PLUS" and left_type == "string" and right_type == "string":
+                return "string"
+            else:
+                raise Exception(f"Type error: operator {node.operator} "
+                                f"not supported for {left_type} and {right_type}")
+        elif node.operator in ("LT", "GT", "EQ"):
+            if left_type != right_type:
+                raise Exception(f"Type error: cannot compare {left_type} with {right_type}")
+            return "bool"
 
     def analyze_Number(self, node):
-        pass
+        return "number"
 
     def analyze_Variable(self, node):
         if node.name not in self.symbol_table:
             raise Exception(f"Variable '{node.name}' not declared.")
+        return self.symbol_table[node.name]
 
     def analyze_ReturnStatement(self, node):
-        self.analyze(node.expr)
+        if not self.in_function:
+            raise Exception("Return statement not allowed outside function.")
+        return self.analyze(node.expr)
 
     def analyze_PrintStatement(self, node):
-        self.analyze(node.expr)
+        return self.analyze(node.expr)
 
     def analyze_AssignStatement(self, node):
+        expr_type = self.analyze(node.expr)
         if node.name not in self.symbol_table:
             raise Exception(f"Variable '{node.name}' not declared.")
-        self.analyze(node.expr)
+        var_type = self.symbol_table[node.name]
+        if expr_type != var_type:
+            raise Exception(f"Type mismatch in assignment to '{node.name}' "
+                            f"(expected {var_type}, got {expr_type}).")
+        return var_type
 
     def analyze_FunctionCall(self, node):
-        if node.name not in self.symbol_table or self.symbol_table[node.name] != 'function':
-            raise Exception(f"Function '{node.name}' not declared.")
-        for arg in node.args:
-            self.analyze(arg)
-    
-    def analyze_StringLiteral(self, node):
-        pass
+        if node.name not in self.symbol_table:
+            raise Exception(f"Function '{node.name}' not declared.") 
+        entry = self.symbol_table[node.name]
+        if isinstance(entry, dict) and entry["kind"] == "function":
+            for arg in node.args:
+                self.analyze(arg)
+            return entry["return"] or "unknown"
+        else:
+            raise Exception(f"'{node.name}' is not a function.")
 
+    def analyze_StringLiteral(self, node):
+        return "string"
 
 #Code Generator
 class CodeGenerator:
@@ -651,11 +699,17 @@ class Interpreter:
 
 
     # ---- Statements ----
+
     def visit_LetStatement(self, node):
-        self.env[node.name] = value = self.interpret(node.expr)
+        value = self.interpret(node.expr)
+        self.env[node.name] = value
+        return value   # fix
 
     def visit_AssignStatement(self, node):
-        self.env[node.name] = value = self.interpret(node.expr)
+        value = self.interpret(node.expr)
+        self.env[node.name] = value
+        return value   # fix
+
 
     def visit_PrintStatement(self, node):
         value = self.interpret(node.expr)
@@ -687,7 +741,7 @@ class Interpreter:
         elif node.operator == 'MULT':
             return left * right
         elif node.operator == 'DIV':
-            return left // right   # integer division
+            return left / right
         elif node.operator == 'EQ':
             return left == right
         elif node.operator == 'LT':
