@@ -71,7 +71,7 @@ class Lexer:
         if dfa_print(seq): return Token('PRINT', seq)
         if dfa_blockend(seq): return Token('BLOCKEND', seq)
 
-        raise Exception(f"Unknown dot/dash sequence: {seq}")
+        raise Exception(f"Error: Invalid dot-dash sequence '{seq}'")
 
     def identifier(self):
         result = ''
@@ -106,7 +106,7 @@ class Lexer:
         if self.current_char != '"':
             raise Exception("Unterminated string literal")
         self.advance()  # skip closing quote
-        return Token('STRING', result)    
+        return Token('STRING', result)
 
 # DFA functions using explicit state transitions
 def dfa_let(seq):
@@ -248,6 +248,7 @@ def dfa_blockend(seq):
         else: return False
     return state == 'accept'
 
+
 #AST Nodes
 class ASTNode: pass
 class Program(ASTNode):
@@ -318,18 +319,17 @@ class Parser:
         if tok.kind == expected:
             self.pos += 1
             return tok
-        raise Exception(f"Expected {expected}, got {tok.kind}")
+        raise Exception(f"Error: Expected {expected}, but found {tok.kind}")
 
     def parse(self):
         return Program(self.statements(stop=[]))
-
 
     def statements(self, stop):
         stmts = []
         while self.current().kind != 'EOF' and self.current().kind not in stop:
             stmts.append(self.statement())
         return stmts
-
+    
     def statement(self):
         tok = self.current()
         next_kind = self.tokens[self.pos + 1].kind if self.pos + 1 < len(self.tokens) else 'EOF'
@@ -349,7 +349,7 @@ class Parser:
         if tok.kind == 'ID' and next_kind == 'ASSIGN':
             return self.reassignment()
         if tok.kind == 'BLOCKEND':
-            raise Exception("Unexpected BLOCKEND found outside of any block")
+            raise Exception("Unexpected BLOCKEND found outside/between any block")
 
         return ExpressionStatement(self.expr())
 
@@ -366,26 +366,37 @@ class Parser:
         self.eat('ASSIGN')
         expr = self.expr()
         return LetStatement(name, expr)
-
+    
     def if_stmt(self):
         self.eat('IF')
         cond = self.expr()
-        if_body = self.statements(['ELSE', 'BLOCKEND'])
 
+        if_body = self.statements(['ELSE', 'BLOCKEND'])
         else_body = None
+
         if self.current().kind == 'ELSE':
             self.eat('ELSE')
             else_body = self.statements(['BLOCKEND'])
+            self.eat('BLOCKEND')
 
-        self.eat('BLOCKEND')
+        elif self.current().kind == 'BLOCKEND':
+            self.eat('BLOCKEND')
+
+            if self.current().kind == 'ELSE':
+                raise Exception("Error: ELSE cannot appear after IF is already closed")
+
+        else:
+            raise Exception("Error: IF must end with BLOCKEND or ELSE")
+
         return IfStatement(cond, if_body, else_body)
-
+        
     def while_stmt(self):
         self.eat('WHILE')
         cond = self.expr()
         body = self.statements(['BLOCKEND'])
-        self.eat('BLOCKEND')
+        self.eat('BLOCKEND') 
         return WhileStatement(cond, body)
+
 
     def func(self):
         self.eat('FUNCTION')
@@ -502,7 +513,7 @@ class SemanticAnalyzer:
     def analyze_FunctionDefinition(self, node):
         if node.name in self.symbol_table:
             raise Exception(f"Function '{node.name}' already declared.")
- 
+
         self.symbol_table[node.name] = {"kind": "function", "return": None}
 
         old_table = self.symbol_table.copy()
@@ -554,7 +565,7 @@ class SemanticAnalyzer:
 
     def analyze_ReturnStatement(self, node):
         if not self.in_function:
-            raise Exception("Return statement not allowed outside function.")
+            raise Exception("Error: RETURN can only be used inside a function")
         return self.analyze(node.expr)
 
     def analyze_PrintStatement(self, node):
@@ -639,7 +650,7 @@ class CodeGenerator:
     def gen_StringLiteral(self, node):
         return f'"{node.value}"'
 
-
+#--interpreter----
 class Interpreter:
     def __init__(self):
         self.env = {}      # variable storage
@@ -729,7 +740,6 @@ class Interpreter:
     def visit_StringLiteral(self, node):
         return node.value
 
-
     # ---- Expressions ----
     def visit_BinaryOperation(self, node):
         left = self.interpret(node.left)
@@ -774,8 +784,8 @@ def run_dotdash(source):
     semantic_analyzer.analyze(ast)
 
     interpreter = Interpreter()
-    interpreter.interpret(ast)   # run karega code
-    return interpreter.output    # jo bhi print hua uska list
+    interpreter.interpret(ast)
+    return interpreter.output
 
 if __name__ == "__main__":
     print("--------------------------------------------------------------------")
