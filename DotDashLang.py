@@ -6,7 +6,7 @@
 ║   [AI]  → Syntax Error Predictor (LSTM)                          ║
 ║   [1]   → Lexer (DFA-based tokenizer)                            ║
 ║   [2]   → Parser (Recursive Descent → AST)                       ║
-║   [3]   → Semantic Analyzer                                       ║
+║   [3]   → Semantic Analyzer                                      ║
 ║   [4]   → Code Generator (→ Python)                              ║
 ║   [5]   → Interpreter (direct execution)                         ║
 ╚══════════════════════════════════════════════════════════════════╝
